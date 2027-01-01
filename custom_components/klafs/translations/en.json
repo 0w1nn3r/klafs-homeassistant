@@ -20,16 +20,25 @@
         "title": "Configure PIN Codes",
         "description": "Enter the PIN code for each sauna (optional but required to turn on the sauna remotely).\n\nSelected saunas:\n{sauna_list}",
         "data": {}
+      },
+      "reauth_confirm": {
+        "title": "Log in to Klafs again",
+        "description": "Klafs rejected the stored password for {username}. Klafs locks the account after 3 failed logins, so check it in the Klafs app first.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
       "invalid_auth": "Invalid credentials",
       "no_saunas": "No saunas found on this account",
       "no_sauna_selected": "Please select at least one sauna",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "cannot_connect": "Klafs cannot be reached"
     },
     "abort": {
-      "already_configured": "This account is already configured"
+      "already_configured": "This account is already configured",
+      "reauth_successful": "Logged in again"
     }
   },
   "entity": {
@@ -45,6 +54,20 @@
           }
         }
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "PIN for starting the sauna",
+        "description": "Enter the 4-digit PIN of {sauna}, as set on its control panel. Leave it empty to switch off starting from Home Assistant.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "invalid_pin": "The PIN must have 4 digits"
     }
   }
 }

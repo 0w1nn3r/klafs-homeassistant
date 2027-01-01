@@ -20,16 +20,25 @@
         "title": "Configurer les codes PIN",
         "description": "Entrez le code PIN pour chaque sauna (optionnel mais requis pour allumer le sauna à distance).\n\nSaunas sélectionnés :\n{sauna_list}",
         "data": {}
+      },
+      "reauth_confirm": {
+        "title": "Se reconnecter à Klafs",
+        "description": "Klafs a refusé le mot de passe enregistré pour {username}. Klafs bloque le compte après 3 échecs : vérifiez-le d’abord dans l’application Klafs.",
+        "data": {
+          "password": "Mot de passe"
+        }
       }
     },
     "error": {
       "invalid_auth": "Identifiants invalides",
       "no_saunas": "Aucun sauna trouvé sur ce compte",
       "no_sauna_selected": "Veuillez sélectionner au moins un sauna",
-      "unknown": "Erreur inattendue"
+      "unknown": "Erreur inattendue",
+      "cannot_connect": "Klafs est injoignable"
     },
     "abort": {
-      "already_configured": "Ce compte est déjà configuré"
+      "already_configured": "Ce compte est déjà configuré",
+      "reauth_successful": "Reconnecté"
     }
   },
   "entity": {
@@ -45,6 +54,20 @@
           }
         }
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Code PIN pour démarrer le sauna",
+        "description": "Entrez le code PIN à 4 chiffres de {sauna}, défini sur son panneau de commande. Laissez vide pour désactiver le démarrage depuis Home Assistant.",
+        "data": {
+          "pin": "Code PIN"
+        }
+      }
+    },
+    "error": {
+      "invalid_pin": "Le code PIN doit comporter 4 chiffres"
     }
   }
 }

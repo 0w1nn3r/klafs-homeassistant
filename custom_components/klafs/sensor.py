@@ -75,7 +75,9 @@ class KlafsSaunaTemperatureSensor(CoordinatorEntity, SensorEntity):
     def native_value(self) -> float | None:
         """Return the current temperature."""
         if self._sauna_id in self.coordinator.data:
-            return self.coordinator.data[self._sauna_id].get("currentTemperature")
+            temp = self.coordinator.data[self._sauna_id].get("currentTemperature")
+            # Klafs sends 141 while the sauna is off
+            return None if temp is None or temp > 120 else temp
         return None
 
 
@@ -111,7 +113,8 @@ class KlafsSaunaHumiditySensor(CoordinatorEntity, SensorEntity):
     def native_value(self) -> int | None:
         """Return the current humidity."""
         if self._sauna_id in self.coordinator.data:
-            return self.coordinator.data[self._sauna_id].get("currentHumidity")
+            # Klafs sends 0 when nothing is measured
+            return self.coordinator.data[self._sauna_id].get("currentHumidity") or None
         return None
 
 

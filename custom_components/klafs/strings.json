@@ -2,34 +2,43 @@
   "config": {
     "step": {
       "user": {
-        "title": "Configurer Klafs Sauna",
-        "description": "Entrez vos identifiants Klafs Sauna App",
+        "title": "Configure Klafs Sauna",
+        "description": "Enter your Klafs Sauna App credentials",
         "data": {
-          "username": "Nom d'utilisateur",
-          "password": "Mot de passe"
+          "username": "Username",
+          "password": "Password"
         }
       },
       "select_saunas": {
-        "title": "Sélectionner les saunas",
-        "description": "Sélectionnez les saunas à ajouter à Home Assistant. {num_saunas} sauna(s) trouvé(s).",
+        "title": "Select Saunas",
+        "description": "Select the saunas to add to Home Assistant. {num_saunas} sauna(s) found.",
         "data": {
           "saunas": "Saunas"
         }
       },
       "configure_pins": {
-        "title": "Configurer les codes PIN",
-        "description": "Entrez le code PIN pour chaque sauna (optionnel mais requis pour allumer le sauna à distance).\n\nSaunas sélectionnés :\n{sauna_list}",
+        "title": "Configure PIN Codes",
+        "description": "Enter the PIN code for each sauna (optional but required to turn on the sauna remotely).\n\nSelected saunas:\n{sauna_list}",
         "data": {}
+      },
+      "reauth_confirm": {
+        "title": "Log in to Klafs again",
+        "description": "Klafs rejected the stored password for {username}. Klafs locks the account after 3 failed logins, so check it in the Klafs app first.",
+        "data": {
+          "password": "Password"
+        }
       }
     },
     "error": {
-      "invalid_auth": "Identifiants invalides",
-      "no_saunas": "Aucun sauna trouvé sur ce compte",
-      "no_sauna_selected": "Veuillez sélectionner au moins un sauna",
-      "unknown": "Erreur inattendue"
+      "invalid_auth": "Invalid credentials",
+      "no_saunas": "No saunas found on this account",
+      "no_sauna_selected": "Please select at least one sauna",
+      "unknown": "Unexpected error",
+      "cannot_connect": "Klafs cannot be reached"
     },
     "abort": {
-      "already_configured": "Ce compte est déjà configuré"
+      "already_configured": "This account is already configured",
+      "reauth_successful": "Logged in again"
     }
   },
   "entity": {
@@ -40,11 +49,25 @@
             "state": {
               "Sauna": "Sauna",
               "SANARIUM": "SANARIUM",
-              "Infrared": "Infrarouge"
+              "Infrared": "Infrared"
             }
           }
         }
       }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "PIN for starting the sauna",
+        "description": "Enter the 4-digit PIN of {sauna}, as set on its control panel. Leave it empty to switch off starting from Home Assistant.",
+        "data": {
+          "pin": "PIN"
+        }
+      }
+    },
+    "error": {
+      "invalid_pin": "The PIN must have 4 digits"
     }
   }
 }

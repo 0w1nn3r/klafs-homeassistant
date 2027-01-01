@@ -26,6 +26,7 @@ async def async_setup_entry(
 
     entities = []
     for sauna_id in coordinator.data:
+        entities.append(KlafsSaunaPowerSwitch(coordinator, sauna_id))
         entities.append(KlafsSaunaModeSwitch(coordinator, sauna_id))
 
     async_add_entities(entities)
@@ -66,10 +67,54 @@ class KlafsSaunaModeSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Turn on SANARIUM mode."""
-        await self.coordinator.client.set_mode(self._sauna_id, MODE_SANARIUM)
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_send(
+            self.coordinator.client.set_mode(self._sauna_id, MODE_SANARIUM)
+        )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Turn off SANARIUM mode (switch to Sauna mode)."""
-        await self.coordinator.client.set_mode(self._sauna_id, MODE_SAUNA)
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_send(
+            self.coordinator.client.set_mode(self._sauna_id, MODE_SAUNA)
+        )
+
+
+class KlafsSaunaPowerSwitch(CoordinatorEntity, SwitchEntity):
+    """Start and stop the sauna."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Power"
+    _attr_icon = "mdi:power"
+
+    def __init__(
+        self, coordinator: KlafsDataUpdateCoordinator, sauna_id: str
+    ) -> None:
+        """Initialize the switch."""
+        super().__init__(coordinator)
+        self._sauna_id = sauna_id
+        self._attr_unique_id = f"{sauna_id}_power"
+        self._attr_device_info = {
+            "identifiers": {(DOMAIN, sauna_id)},
+            "name": f"Klafs {coordinator.get_sauna_name(sauna_id)}",
+            "manufacturer": "Klafs",
+            "model": "Sauna",
+        }
+
+    @property
+    def available(self) -> bool:
+        """Unavailable if the sauna is offline, so it never shows a wrong "off"."""
+        return super().available and self.coordinator.data[self._sauna_id].get(
+            "isConnected", False
+        )
+
+    @property
+    def is_on(self) -> bool:
+        """Return true if the sauna is running."""
+        return self.coordinator.data[self._sauna_id].get("isPoweredOn", False)
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Start the sauna."""
+        await self.coordinator.async_power_on(self._sauna_id)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Stop the sauna."""
+        await self.coordinator.async_power_off(self._sauna_id)

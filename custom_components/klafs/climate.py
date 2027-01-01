@@ -90,17 +90,9 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
         
         data = self.coordinator.data[self._sauna_id]
         
-        # Only mark unavailable if sauna is disconnected
-        return data.get("isConnected", False)
-        self._attr_name = "Sauna"
-        # Humidity range for SANARIUM: 40-58% (10 levels, 2% steps)
-        # Level 1=40%, Level 2=42%, ..., Level 10=58%
-        self._attr_min_humidity = 40
-        self._attr_max_humidity = 58
-        
-        # Detect available preset modes based on sauna capabilities
-        self._detect_available_modes()
-    
+        # Unavailable if Klafs cannot be read or the sauna is disconnected
+        return super().available and data.get("isConnected", False)
+
     @property
     def supported_features(self) -> int:
         """Return the list of supported features."""
@@ -265,20 +257,9 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
         # Clamp temperature to current mode limits
         temperature = max(self.min_temp, min(self.max_temp, temperature))
 
-        # Determine mode from current preset
-        preset = self.preset_mode
-        if preset == PRESET_SANARIUM:
-            mode = MODE_SANARIUM
-        elif preset == PRESET_INFRARED:
-            mode = MODE_IR
-        else:
-            mode = MODE_SAUNA
-
-        await self.coordinator.client.set_temperature(
-            self._sauna_id, int(temperature), mode
+        await self.coordinator.async_send(
+            self.coordinator.client.set_temperature(self._sauna_id, int(temperature))
         )
-        # Force immediate refresh
-        await self.coordinator.async_refresh()
 
     async def async_set_humidity(self, humidity: int) -> None:
         """Set new target humidity (SANARIUM mode only).
@@ -299,9 +280,9 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
         level = (humidity - 40) // 2 + 1
         level = max(1, min(10, level))
         
-        await self.coordinator.client.set_humidity(self._sauna_id, level)
-        # Force immediate refresh
-        await self.coordinator.async_refresh()
+        await self.coordinator.async_send(
+            self.coordinator.client.set_humidity(self._sauna_id, level)
+        )
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         """Set new preset mode (Sauna/SANARIUM/Infrared)."""
@@ -313,10 +294,9 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
             mode = MODE_SAUNA
 
         # Change mode on the sauna
-        await self.coordinator.client.set_mode(self._sauna_id, mode)
-        
-        # Force immediate refresh
-        await self.coordinator.async_refresh()
+        await self.coordinator.async_send(
+            self.coordinator.client.set_mode(self._sauna_id, mode)
+        )
         
         # The API automatically restores the preferred temperature for each mode
         # selectedSaunaTemperature is used for Sauna and IR modes
@@ -326,22 +306,17 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         """Set new HVAC mode."""
         if hvac_mode == HVACMode.HEAT:
-            # Get PIN for this specific sauna
-            pin = self.coordinator.get_sauna_pin(self._sauna_id)
-            await self.coordinator.client.power_on(self._sauna_id, pin)
+            await self.coordinator.async_power_on(self._sauna_id)
         elif hvac_mode == HVACMode.OFF:
-            await self.coordinator.client.power_off(self._sauna_id)
+            await self.coordinator.async_power_off(self._sauna_id)
 
-        # Force immediate refresh
-        await self.coordinator.async_refresh()
-        
-        # Schedule additional refresh after 5 seconds to catch delayed state changes
-        import asyncio
-        async def delayed_refresh():
-            await asyncio.sleep(5)
-            await self.coordinator.async_refresh()
-        
-        asyncio.create_task(delayed_refresh())
+    async def async_turn_on(self) -> None:
+        """Start the sauna."""
+        await self.async_set_hvac_mode(HVACMode.HEAT)
+
+    async def async_turn_off(self) -> None:
+        """Stop the sauna."""
+        await self.async_set_hvac_mode(HVACMode.OFF)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

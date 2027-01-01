@@ -11,6 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.4.0] - 2027-01-01
+
+### Added
+- Power switch to start and stop the sauna
+- Set or change the PIN under Configure; empty switches remote start off
+- Asks for the password again when Klafs rejects it
+- Tests against a simulated Klafs server
+
+### Fixed
+- Logs in again when the Klafs session expires
+- Stops after a rejected login, so the account is not locked
+- The PIN is no longer written to `klafs_debug.log`; the old file is deleted
+- Shows "unavailable" instead of "off" when Klafs cannot be read
+- Refused commands show the reason given by Klafs
+- No false 141 degrees or 0 % humidity while the sauna is off
+- The actions find the sauna again
+
 ## [1.3.0] - 2026-02-09
 
 ### Fixed

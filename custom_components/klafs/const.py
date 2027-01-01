@@ -5,10 +5,12 @@ DOMAIN = "klafs"
 # Configuration
 CONF_PIN = "pin"
 CONF_SAUNAS = "saunas"
+CONF_PINS = "pins"
 
 # API Constants
 API_BASE_URL = "https://sauna-app.klafs.com"
 API_LOGIN_ENDPOINT = "/Account/Login"
+API_SAUNAS_ENDPOINT = "/SaunaApp"
 API_GET_DATA_ENDPOINT = "/SaunaApp/GetData"
 API_START_CABIN_ENDPOINT = "/SaunaApp/StartCabin"
 API_STOP_CABIN_ENDPOINT = "/SaunaApp/StopCabin"

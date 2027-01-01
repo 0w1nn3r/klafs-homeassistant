@@ -77,11 +77,11 @@ class KlafsSaunaScheduledStartTime(CoordinatorEntity, TimeEntity):
 
     async def async_set_value(self, value: time) -> None:
         """Set the scheduled start time."""
-        await self.coordinator.client.set_start_time(
-            self._sauna_id, value.hour, value.minute, time_set=True
+        await self.coordinator.async_send(
+            self.coordinator.client.set_start_time(
+                self._sauna_id, value.hour, value.minute, time_set=True
+            )
         )
-        # Force immediate refresh
-        await self.coordinator.async_refresh()
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

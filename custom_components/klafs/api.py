@@ -1,9 +1,19 @@
-"""API client for Klafs Sauna."""
+"""API client for the Klafs sauna cloud.
+
+Klafs reports most problems with HTTP 200: a rejected command is JSON with
+``Success: false``, and an expired session is either ``LoginRequired: true`` or
+the HTML login page. Three failed logins lock the account, so a rejected login
+is never repeated until new credentials are supplied.
+"""
 from __future__ import annotations
 
+import asyncio
+import html
+import json
 import logging
+import re
+import time
 from typing import Any
-from datetime import datetime
 
 import aiohttp
 
@@ -13,6 +23,7 @@ from .const import (
     API_CHANGE_TEMPERATURE_ENDPOINT,
     API_GET_DATA_ENDPOINT,
     API_LOGIN_ENDPOINT,
+    API_SAUNAS_ENDPOINT,
     API_SET_MODE_ENDPOINT,
     API_SET_SELECTED_TIME_ENDPOINT,
     API_START_CABIN_ENDPOINT,
@@ -21,216 +32,243 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-# Debug log file
-DEBUG_LOG_FILE = "/config/klafs_debug.log"
+TIMEOUT = aiohttp.ClientTimeout(total=30)
+# If a fresh login does not give a usable session, wait before the next one.
+LOGIN_COOLDOWN = 600
 
-def _write_debug_log(message: str):
-    """Write debug message to file."""
-    try:
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with open(DEBUG_LOG_FILE, "a") as f:
-            f.write(f"[{timestamp}] {message}\n")
-    except Exception:
-        pass  # Ignore file write errors
+_OPTION = re.compile(r'<option[^>]*value="([^"]+)"[^>]*>([^<]+)</option>')
+_LOGIN_ERRORS = re.compile(
+    r'<[^>]*class="[^"]*validation-summary-errors[^"]*"[^>]*>(.*?)</div>', re.S | re.I
+)
+_LOGIN_FORM = re.compile(
+    r'<form[^>]*account/login|<input[^>]*type=["\']?password', re.I
+)
+_TAG = re.compile(r"<[^>]+>")
+
+
+class KlafsError(Exception):
+    """Klafs could not be reached or gave an answer that makes no sense."""
+
+
+class KlafsAuthError(KlafsError):
+    """Klafs rejected the user name or password."""
+
+
+class KlafsSessionExpired(KlafsError):
+    """The session is no longer valid."""
+
+
+class KlafsCommandError(KlafsError):
+    """Klafs refused a command and said why."""
+
+
+def _field(data: dict[str, Any], name: str) -> Any:
+    """Look up a field ignoring case; Klafs mixes PascalCase and camelCase."""
+    name = name.lower()
+    return next((v for k, v in data.items() if k.lower() == name), None)
+
+
+def _text(value: Any) -> str:
+    return " ".join(html.unescape(_TAG.sub(" ", str(value or ""))).split())
+
+
+def _is_login_page(body: str) -> bool:
+    """Only pages for logged-out users link to the login."""
+    return API_LOGIN_ENDPOINT.strip("/").lower() in body.lower()
+
+
+def _is_rejected_login(body: str) -> bool:
+    """After a wrong password Klafs shows the login form again."""
+    return bool(_LOGIN_ERRORS.search(body) or _LOGIN_FORM.search(body))
 
 
 class KlafsApiClient:
-    """Klafs API Client."""
+    """Klafs API client. Needs a session of its own, for its cookies."""
 
     def __init__(
         self, username: str, password: str, session: aiohttp.ClientSession
     ) -> None:
         """Initialize the API client."""
-        self.username = username
-        self.password = password
-        self.session = session
-        self.cookies = None
-        self.is_authenticated = False
+        self._username = username
+        self._password = password
+        self._session = session
+        self._lock = asyncio.Lock()
+        self._logins = 0
+        self._last_login: float | None = None
+        self._used_since_login = False
+        self._useless_logins = 0
+        self._rejected: str | None = None
 
-    async def login(self) -> bool:
-        """Login to Klafs API."""
+    # ── requests ──
+    async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, str]:
         try:
-            data = {
-                "UserName": self.username,
-                "Password": self.password,
-            }
-
-            async with self.session.post(
-                f"{API_BASE_URL}{API_LOGIN_ENDPOINT}",
-                data=data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                allow_redirects=True,
+            async with self._session.request(
+                method, f"{API_BASE_URL}{path}", timeout=TIMEOUT, **kwargs
             ) as response:
-                if response.status == 200:
-                    self.cookies = response.cookies
-                    self.is_authenticated = True
-                    _LOGGER.info("Successfully logged in to Klafs API")
-                    return True
-                else:
-                    _LOGGER.error(
-                        "Failed to login to Klafs API: %s", response.status
-                    )
-                    self.is_authenticated = False
-                    return False
-        except Exception as err:
-            _LOGGER.error("Error during login: %s", err)
-            self.is_authenticated = False
-            return False
+                return response.status, await response.text()
+        except (aiohttp.ClientError, TimeoutError, UnicodeDecodeError) as err:
+            raise KlafsError(f"Klafs is not reachable: {type(err).__name__}") from err
 
+    @staticmethod
+    def _check(status: int, body: str) -> None:
+        if status in (401, 403) or _is_login_page(body):
+            raise KlafsSessionExpired("The Klafs session has expired")
+        if status != 200:
+            raise KlafsError(f"Klafs answered with HTTP {status}")
+
+    async def _fetch(self, method: str, path: str, **kwargs: Any) -> str:
+        """Send a request; if the session has expired, log in and send it once more.
+
+        An expired session means Klafs did not carry the request out, so sending
+        it again is safe, also for a start.
+        """
+        if not self._logins:
+            await self._ensure_login(0)
+        for last in (False, True):
+            generation = self._logins
+            status, body = await self._request(method, path, **kwargs)
+            try:
+                self._check(status, body)
+                if (data := self._json(body)) and _field(data, "LoginRequired") is True:
+                    raise KlafsSessionExpired("The Klafs session has expired")
+            except KlafsSessionExpired:
+                if last:
+                    raise
+                _LOGGER.debug("Klafs session expired, logging in again")
+                await self._ensure_login(generation)
+                continue
+            self._used_since_login = True
+            self._useless_logins = 0
+            return body
+        raise AssertionError  # unreachable
+
+    @staticmethod
+    def _json(body: str) -> dict[str, Any] | None:
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    # ── login ──
+    async def _ensure_login(self, generation: int) -> None:
+        """Log in unless another task has done so since ``generation``."""
+        async with self._lock:
+            if self._logins != generation:
+                return
+            await self._login()
+
+    async def login(self) -> None:
+        """Log in with the stored credentials."""
+        async with self._lock:
+            await self._login()
+
+    async def _login(self) -> None:
+        if self._rejected:
+            raise KlafsAuthError(self._rejected)
+        now = time.monotonic()
+        if self._last_login is not None and not self._used_since_login:
+            if now - self._last_login < LOGIN_COOLDOWN:
+                raise KlafsError("Klafs ended the session right after login; waiting")
+            if self._useless_logins:
+                # Two in a row: stop before a third could lock the account
+                self._rejected = "Klafs accepts the login but gives no session"
+                raise KlafsAuthError(self._rejected)
+            self._useless_logins += 1
+
+        self._session.cookie_jar.clear()
+        status, body = await self._request(
+            "POST",
+            API_LOGIN_ENDPOINT,
+            data={"UserName": self._username, "Password": self._password},
+        )
+        if status >= 500:
+            raise KlafsError(f"Klafs answered the login with HTTP {status}")
+        if status != 200 or _is_rejected_login(body):
+            match = _LOGIN_ERRORS.search(body)
+            self._rejected = (match and _text(match.group(1))) or "Login rejected"
+            raise KlafsAuthError(self._rejected)
+        self._last_login = now
+        self._used_since_login = False
+        self._logins += 1
+        _LOGGER.debug("Logged in to Klafs")
+
+    # ── reading ──
     async def get_saunas(self) -> dict[str, Any]:
-        """Get list of saunas by parsing the SaunaApp page."""
-        try:
-            _LOGGER.debug("Fetching saunas from SaunaApp page")
-            async with self.session.get(
-                f"{API_BASE_URL}/SaunaApp",
-                cookies=self.cookies,
-            ) as response:
-                _LOGGER.debug("Get saunas response status: %s", response.status)
-                if response.status == 200:
-                    html = await response.text()
-                    _LOGGER.debug("Got SaunaApp page, parsing...")
-                    
-                    # Parse HTML to extract sauna list from <select> element
-                    # Format: <option value="sauna-id">Sauna Name</option>
-                    import re
-                    saunas = {}
-                    
-                    # Find all option tags in SelectedCabin select
-                    pattern = r'<option[^>]*value="([^"]+)"[^>]*>([^<]+)</option>'
-                    matches = re.findall(pattern, html)
-                    
-                    for sauna_id, sauna_name in matches:
-                        # Filter out empty or invalid IDs
-                        if sauna_id and len(sauna_id) > 10:
-                            saunas[sauna_id] = {
-                                "saunaId": sauna_id,
-                                "name": sauna_name.strip()
-                            }
-                    
-                    _LOGGER.info("Found %d sauna(s)", len(saunas))
-                    return saunas
-                else:
-                    _LOGGER.error("Failed to get saunas: %s", response.status)
-                    return {}
-        except Exception as err:
-            _LOGGER.error("Error getting saunas: %s", err)
-            return {}
+        """Get the saunas of the account from the app's start page."""
+        body = await self._fetch("GET", API_SAUNAS_ENDPOINT)
+        return {
+            sauna_id: {"saunaId": sauna_id, "name": html.unescape(name).strip()}
+            for sauna_id, name in _OPTION.findall(body)
+            if len(sauna_id) > 10
+        }
 
     async def get_sauna_status(self, sauna_id: str) -> dict[str, Any]:
-        """Get status of a specific sauna."""
+        """Get the status of a sauna."""
+        data = self._json(
+            await self._fetch("GET", API_GET_DATA_ENDPOINT, params={"id": sauna_id})
+        )
+        if data is None or "isPoweredOn" not in data:
+            reason = _text(_field(data or {}, "ErrorMessage"))
+            raise KlafsError(reason or "Klafs did not send the status of the sauna")
+        return data
+
+    # ── commands ──
+    async def _command(self, sauna_id: str, path: str, **values: Any) -> None:
+        """Send a command. Raises unless Klafs confirms it. Values are never logged."""
+        data = self._json(
+            await self._fetch("POST", path, json={"id": sauna_id, **values})
+        )
+        if data is not None and _field(data, "Success") is True:
+            return
+        if data is not None and _field(data, "Success") is False:
+            raise KlafsCommandError(
+                _text(_field(data, "ErrorMessage")) or "Klafs refused without a reason"
+            )
+        raise KlafsError("Klafs did not confirm the command. Check the sauna itself")
+
+    async def power_on(self, sauna_id: str, pin: str) -> None:
+        """Start the sauna now."""
+        await self._command(
+            sauna_id,
+            API_START_CABIN_ENDPOINT,
+            pin=pin,
+            time_selected=False,
+            sel_hour=0,
+            sel_min=0,
+        )
+
+    async def power_off(self, sauna_id: str) -> None:
+        """Stop the sauna. Stopping twice is harmless, so one failure is retried."""
         try:
-            url = f"{API_BASE_URL}{API_GET_DATA_ENDPOINT}?id={sauna_id}"
-            
-            async with self.session.get(
-                url,
-                cookies=self.cookies,
-            ) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    return data
-                else:
-                    _LOGGER.error(
-                        "Failed to get sauna status: %s", response.status
-                    )
-                    return {}
-        except Exception as err:
-            _LOGGER.error("Error getting sauna status: %s", err)
-            return {}
+            await self._command(sauna_id, API_STOP_CABIN_ENDPOINT)
+        except (KlafsAuthError, KlafsCommandError):
+            raise
+        except KlafsError:
+            await self._command(sauna_id, API_STOP_CABIN_ENDPOINT)
 
-    async def set_sauna_control(
-        self, sauna_id: str, endpoint: str, control_data: dict[str, Any]
-    ) -> bool:
-        """Send control commands to sauna."""
-        try:
-            payload = {"id": sauna_id, **control_data}
-            _write_debug_log(f"=== SET SAUNA CONTROL ===")
-            _write_debug_log(f"Endpoint: {endpoint}")
-            _write_debug_log(f"Sauna ID: {sauna_id[:8]}...")
-            _write_debug_log(f"Control data: {control_data}")
-            _write_debug_log(f"Full payload: {payload}")
-            
-            _LOGGER.debug("Sending control command to %s with payload: %s", endpoint, payload)
+    async def set_temperature(self, sauna_id: str, temperature: int) -> None:
+        """Set the target temperature."""
+        await self._command(
+            sauna_id, API_CHANGE_TEMPERATURE_ENDPOINT, temperature=str(temperature)
+        )
 
-            async with self.session.post(
-                f"{API_BASE_URL}{endpoint}",
-                json=payload,
-                cookies=self.cookies,
-                headers={"Content-Type": "application/json"},
-            ) as response:
-                response_text = await response.text()
-                _write_debug_log(f"Response status: {response.status}")
-                _write_debug_log(f"Response body: {response_text}")
-                _write_debug_log(f"========================\n")
-                
-                _LOGGER.debug("Response status: %s, body: %s", response.status, response_text)
-                
-                if response.status == 200:
-                    result = await response.json()
-                    if result.get("Success", False):
-                        _LOGGER.info("Successfully sent control command")
-                        return True
-                    else:
-                        _LOGGER.error("Control command failed: %s", result.get("ErrorMessage"))
-                        return False
-                else:
-                    _LOGGER.error(
-                        "Failed to send control command: %s - Response: %s", response.status, response_text
-                    )
-                    return False
-        except Exception as err:
-            _write_debug_log(f"EXCEPTION: {err}")
-            _LOGGER.error("Error sending control command: %s", err)
-            return False
+    async def set_humidity(self, sauna_id: str, level: int) -> None:
+        """Set the humidity level (SANARIUM only)."""
+        await self._command(sauna_id, API_CHANGE_HUM_LEVEL_ENDPOINT, level=level)
 
-    async def power_on(self, sauna_id: str, pin: str | None = None) -> bool:
-        """Turn on the sauna."""
-        control_data = {
-            "pin": pin or "",
-            "time_selected": False,
-            "sel_hour": 0,
-            "sel_min": 0
-        }
-        return await self.set_sauna_control(sauna_id, API_START_CABIN_ENDPOINT, control_data)
+    async def set_mode(self, sauna_id: str, mode: int) -> None:
+        """Set the mode (Sauna/SANARIUM/IR)."""
+        await self._command(sauna_id, API_SET_MODE_ENDPOINT, selected_mode=mode)
 
-    async def power_off(self, sauna_id: str) -> bool:
-        """Turn off the sauna."""
-        return await self.set_sauna_control(sauna_id, API_STOP_CABIN_ENDPOINT, {})
-
-    async def set_temperature(
-        self, sauna_id: str, temperature: int, mode: int
-    ) -> bool:
-        """Set target temperature."""
-        control_data = {"temperature": str(temperature)}
-        return await self.set_sauna_control(sauna_id, API_CHANGE_TEMPERATURE_ENDPOINT, control_data)
-
-    async def set_humidity(self, sauna_id: str, humidity_level: int) -> bool:
-        """Set humidity level (SANARIUM only)."""
-        control_data = {"level": humidity_level}
-        return await self.set_sauna_control(sauna_id, API_CHANGE_HUM_LEVEL_ENDPOINT, control_data)
-
-    async def set_mode(self, sauna_id: str, mode: int) -> bool:
-        """Set sauna mode (Sauna/SANARIUM/IR)."""
-        _write_debug_log(f"\n>>> SET_MODE called: sauna={sauna_id[:8]}, mode={mode}")
-        _LOGGER.debug("Setting mode for sauna %s to mode %d", sauna_id[:8], mode)
-        control_data = {"selected_mode": mode}  # FIXED: Use "selected_mode" instead of "mode"
-        _LOGGER.debug("Control data: %s", control_data)
-        result = await self.set_sauna_control(sauna_id, API_SET_MODE_ENDPOINT, control_data)
-        _write_debug_log(f"<<< SET_MODE result: {result}\n")
-        _LOGGER.debug("Set mode result: %s", result)
-        return result
-
-    async def set_start_time(self, sauna_id: str, hour: int, minute: int, time_set: bool = True) -> bool:
-        """Set start time for sauna preheating.
-        
-        Args:
-            sauna_id: The sauna ID
-            hour: Hour (0-23)
-            minute: Minute (0-59)
-            time_set: Whether to enable the scheduled start (default: True)
-        """
-        control_data = {
-            "time_set": time_set,
-            "hours": hour,
-            "minutes": minute,
-        }
-        return await self.set_sauna_control(sauna_id, API_SET_SELECTED_TIME_ENDPOINT, control_data)
+    async def set_start_time(
+        self, sauna_id: str, hour: int, minute: int, time_set: bool = True
+    ) -> None:
+        """Set the preset start time."""
+        await self._command(
+            sauna_id,
+            API_SET_SELECTED_TIME_ENDPOINT,
+            time_set=time_set,
+            hours=hour,
+            minutes=minute,
+        )
