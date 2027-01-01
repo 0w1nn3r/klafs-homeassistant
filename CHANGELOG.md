@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.4.1] - 2027-01-01
+
+### Fixed
+- Setup failed with "Klafs cannot be reached": pages that only mention the login address were taken for the login page
+- Setup shows and logs the reason of a failure
+
 ## [1.4.0] - 2027-01-01
 
 ### Added

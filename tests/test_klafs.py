@@ -16,7 +16,8 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 SID = "364cc9db-86f1-49d1-86cd-f6ef9b20a490"
-LOGIN = '<form action="/Account/Login">{}</form>'
+LOGIN = '<form method="post">{}<input name="Password" type="password"></form>'
+SCRIPT = '<script>if (d.LoginRequired) location = "/Account/Login";</script><input type="password" id="pin" name="pin">'
 
 
 class Klafs:
@@ -36,6 +37,7 @@ class Klafs:
     def app(self):
         a = web.Application()
         a.router.add_post("/Account/Login", self.login)
+        a.router.add_get("/Account/Login", self.login_page)
         a.router.add_get("/SaunaApp", self.page)
         a.router.add_get("/SaunaApp/GetData", self.data)
         for n in ("StartCabin", "StopCabin", "SetMode", "ChangeTemperature"):
@@ -48,6 +50,9 @@ class Klafs:
     def expired(self):
         if self.expiry == "json":
             return web.json_response({"LoginRequired": True, "Success": False})
+        raise web.HTTPFound("/Account/Login?ReturnUrl=%2FSaunaApp")
+
+    async def login_page(self, r):
         return web.Response(text=LOGIN.format(""), content_type="text/html")
 
     async def login(self, r):
@@ -60,14 +65,14 @@ class Klafs:
         self.token += 1
         if not self.broken_sessions:
             self.valid.add(str(self.token))
-        resp = web.Response(text="<a href='/Account/LogOff'>", content_type="text/html")
+        resp = web.Response(text=SCRIPT, content_type="text/html")
         resp.set_cookie(".ASPXAUTH", str(self.token))
         return resp
 
     async def page(self, r):
         if not self.authed(r):
             return self.expired()
-        return web.Response(text=f'<option value="{SID}">Villa</option>', content_type="text/html")
+        return web.Response(text=SCRIPT + f'<option value="{SID}">Villa</option>', content_type="text/html")
 
     async def data(self, r):
         if self.down:
@@ -243,8 +248,19 @@ async def test_config_flow(hass, klafs):
     f = await hass.config_entries.flow.async_init("klafs", context={"source": "user"})
     bad = await hass.config_entries.flow.async_configure(f["flow_id"], {"username": "u", "password": "x"})
     assert bad["errors"] == {"base": "invalid_auth"}
+    klafs.broken_sessions = True
+    bad = await hass.config_entries.flow.async_configure(f["flow_id"], {"username": "u", "password": "good"})
+    assert bad["errors"] == {"base": "cannot_connect"} and bad["description_placeholders"]["reason"]
+    klafs.broken_sessions = False
     f = await hass.config_entries.flow.async_configure(f["flow_id"], {"username": "u", "password": "good"})
     f = await hass.config_entries.flow.async_configure(f["flow_id"], {"saunas": [SID]})
     f = await hass.config_entries.flow.async_configure(f["flow_id"], {})
     assert f["type"] == "create_entry"
     await hass.async_block_till_done()
+
+
+async def test_setup_when_pages_mention_the_login(hass, klafs):
+    """Failed in 1.4.0 with "cannot be reached"."""
+    f = await hass.config_entries.flow.async_init("klafs", context={"source": "user"})
+    f = await hass.config_entries.flow.async_configure(f["flow_id"], {"username": "u", "password": "good"})
+    assert f["step_id"] == "select_saunas" and klafs.logins == 1

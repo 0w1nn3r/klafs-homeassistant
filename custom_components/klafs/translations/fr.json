@@ -34,7 +34,7 @@
       "no_saunas": "Aucun sauna trouvé sur ce compte",
       "no_sauna_selected": "Veuillez sélectionner au moins un sauna",
       "unknown": "Erreur inattendue",
-      "cannot_connect": "Klafs est injoignable"
+      "cannot_connect": "Connexion non terminée : {reason}"
     },
     "abort": {
       "already_configured": "Ce compte est déjà configuré",

@@ -40,9 +40,8 @@ _OPTION = re.compile(r'<option[^>]*value="([^"]+)"[^>]*>([^<]+)</option>')
 _LOGIN_ERRORS = re.compile(
     r'<[^>]*class="[^"]*validation-summary-errors[^"]*"[^>]*>(.*?)</div>', re.S | re.I
 )
-_LOGIN_FORM = re.compile(
-    r'<form[^>]*account/login|<input[^>]*type=["\']?password', re.I
-)
+# The field that the login itself sends. The PIN field may be masked too.
+_PASSWORD_FIELD = re.compile(r'<input[^>]*\bname=["\']?Password\b', re.I)
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -72,14 +71,17 @@ def _text(value: Any) -> str:
     return " ".join(html.unescape(_TAG.sub(" ", str(value or ""))).split())
 
 
-def _is_login_page(body: str) -> bool:
-    """Only pages for logged-out users link to the login."""
-    return API_LOGIN_ENDPOINT.strip("/").lower() in body.lower()
+def _has_login_form(body: str) -> bool:
+    return bool(_PASSWORD_FIELD.search(body))
 
 
-def _is_rejected_login(body: str) -> bool:
-    """After a wrong password Klafs shows the login form again."""
-    return bool(_LOGIN_ERRORS.search(body) or _LOGIN_FORM.search(body))
+def _is_login_page(path: str, body: str) -> bool:
+    """Klafs redirects logged-out users to the login page.
+
+    Pages for logged-in users can mention the login address too, for example in a
+    script, so that alone proves nothing.
+    """
+    return path.lower().startswith(API_LOGIN_ENDPOINT.lower()) or _has_login_form(body)
 
 
 class KlafsApiClient:
@@ -100,18 +102,18 @@ class KlafsApiClient:
         self._rejected: str | None = None
 
     # ── requests ──
-    async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, str]:
+    async def _request(self, method: str, path: str, **kwargs: Any) -> tuple[int, str, str]:
         try:
             async with self._session.request(
                 method, f"{API_BASE_URL}{path}", timeout=TIMEOUT, **kwargs
             ) as response:
-                return response.status, await response.text()
+                return response.status, response.url.path, await response.text()
         except (aiohttp.ClientError, TimeoutError, UnicodeDecodeError) as err:
             raise KlafsError(f"Klafs is not reachable: {type(err).__name__}") from err
 
     @staticmethod
-    def _check(status: int, body: str) -> None:
-        if status in (401, 403) or _is_login_page(body):
+    def _check(status: int, path: str, body: str) -> None:
+        if status in (401, 403) or _is_login_page(path, body):
             raise KlafsSessionExpired("The Klafs session has expired")
         if status != 200:
             raise KlafsError(f"Klafs answered with HTTP {status}")
@@ -126,9 +128,9 @@ class KlafsApiClient:
             await self._ensure_login(0)
         for last in (False, True):
             generation = self._logins
-            status, body = await self._request(method, path, **kwargs)
+            status, final_path, body = await self._request(method, path, **kwargs)
             try:
-                self._check(status, body)
+                self._check(status, final_path, body)
                 if (data := self._json(body)) and _field(data, "LoginRequired") is True:
                     raise KlafsSessionExpired("The Klafs session has expired")
             except KlafsSessionExpired:
@@ -177,14 +179,14 @@ class KlafsApiClient:
             self._useless_logins += 1
 
         self._session.cookie_jar.clear()
-        status, body = await self._request(
+        status, _, body = await self._request(
             "POST",
             API_LOGIN_ENDPOINT,
             data={"UserName": self._username, "Password": self._password},
         )
         if status >= 500:
             raise KlafsError(f"Klafs answered the login with HTTP {status}")
-        if status != 200 or _is_rejected_login(body):
+        if status != 200 or _has_login_form(body):
             match = _LOGIN_ERRORS.search(body)
             self._rejected = (match and _text(match.group(1))) or "Login rejected"
             raise KlafsAuthError(self._rejected)

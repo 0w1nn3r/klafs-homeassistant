@@ -62,6 +62,7 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Ask for the password again."""
         entry = self._get_reauth_entry()
         errors: dict[str, str] = {}
+        reason = ""
         if user_input is not None:
             client = KlafsApiClient(
                 entry.data[CONF_USERNAME],
@@ -72,8 +73,10 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await client.login()
             except KlafsAuthError:
                 errors["base"] = "invalid_auth"
-            except KlafsError:
+            except KlafsError as err:
+                _LOGGER.warning("Klafs setup failed: %s", err)
                 errors["base"] = "cannot_connect"
+                reason = str(err)
             else:
                 return self.async_update_reload_and_abort(
                     entry, data_updates={CONF_PASSWORD: user_input[CONF_PASSWORD]}
@@ -81,7 +84,10 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=vol.Schema({vol.Required(CONF_PASSWORD): PASSWORD}),
-            description_placeholders={"username": entry.data[CONF_USERNAME]},
+            description_placeholders={
+                "username": entry.data[CONF_USERNAME],
+                "reason": reason,
+            },
             errors=errors,
         )
 
@@ -90,6 +96,7 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Handle the initial step - credentials."""
         errors: dict[str, str] = {}
+        reason = ""
 
         if user_input is not None:
             try:
@@ -110,8 +117,10 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 errors["base"] = "no_saunas"
             except KlafsAuthError:
                 errors["base"] = "invalid_auth"
-            except KlafsError:
+            except KlafsError as err:
+                _LOGGER.warning("Klafs setup failed: %s", err)
                 errors["base"] = "cannot_connect"
+                reason = str(err)
             except Exception:  # pylint: disable=broad-except
                 _LOGGER.exception("Unexpected exception")
                 errors["base"] = "unknown"
@@ -120,6 +129,7 @@ class KlafsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="user",
             data_schema=STEP_USER_DATA_SCHEMA,
             errors=errors,
+            description_placeholders={"reason": reason},
         )
 
     async def async_step_select_saunas(
