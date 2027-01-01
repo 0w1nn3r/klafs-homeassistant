@@ -33,6 +33,8 @@ class Klafs:
         self.down = False
         self.expiry = "page"
         self.broken_sessions = False
+        self.sanarium = False
+        self.humidity = 0
 
     def app(self):
         a = web.Application()
@@ -81,9 +83,9 @@ class Klafs:
             return self.expired()
         return web.json_response({
             "saunaId": SID, "isConnected": True, "isPoweredOn": self.on, "isReadyForUse": False,
-            "currentTemperature": 45 if self.on else 141, "currentHumidity": 0, "statusCode": 0,
+            "currentTemperature": 45 if self.on else 141, "currentHumidity": self.humidity, "statusCode": 0,
             "selectedSaunaTemperature": 87, "selectedSanariumTemperature": 60, "selectedHumLevel": 5,
-            "sanariumSelected": False})
+            "sanariumSelected": self.sanarium})
 
     async def command(self, r):
         if not self.authed(r):
@@ -264,3 +266,15 @@ async def test_setup_when_pages_mention_the_login(hass, klafs):
     f = await hass.config_entries.flow.async_init("klafs", context={"source": "user"})
     f = await hass.config_entries.flow.async_configure(f["flow_id"], {"username": "u", "password": "good"})
     assert f["step_id"] == "select_saunas" and klafs.logins == 1
+
+
+async def test_sanarium_humidity(hass, klafs):
+    klafs.sanarium = True
+    await setup(hass)
+    a = hass.states.get(C).attributes
+    assert a.get("current_humidity") is None
+    assert a["humidity"] == 48 and a["humidity_level"] == 5 and "target_humidity" not in a
+    klafs.on, klafs.humidity = True, 43
+    await poll(hass)
+    assert hass.states.get(C).attributes["current_humidity"] == 43
+    assert hass.states.get("sensor.klafs_villa_humidity").state == "43"

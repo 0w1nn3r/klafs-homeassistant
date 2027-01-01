@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.4.2] - 2027-01-01
+
+### Fixed
+- The thermostat showed 0 % current humidity in SANARIUM mode while nothing was measured
+- The thermostat's target humidity was the level (1-10) instead of the percentage
+
 ## [1.4.1] - 2027-01-01
 
 ### Fixed

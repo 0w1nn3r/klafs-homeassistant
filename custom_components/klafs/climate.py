@@ -180,6 +180,17 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
             return data.get("selectedSaunaTemperature")
 
     @property
+    def current_humidity(self) -> int | None:
+        """Return the measured humidity (SANARIUM only).
+
+        Klafs sends 0 when nothing is measured, for example while the sauna is off.
+        """
+        data = self.coordinator.data.get(self._sauna_id, {})
+        if not data.get("sanariumSelected"):
+            return None
+        return data.get("currentHumidity") or None
+
+    @property
     def target_humidity(self) -> int | None:
         """Return the target humidity as percentage (only in SANARIUM mode).
         
@@ -348,9 +359,7 @@ class KlafsSaunaClimate(CoordinatorEntity, ClimateEntity):
         
         # Add humidity level ONLY for SANARIUM mode
         if data.get("sanariumSelected"):
-            attrs["current_humidity"] = data.get("currentHumidity")
             attrs["humidity_level"] = data.get("selectedHumLevel")
-            attrs["target_humidity"] = data.get("selectedHumLevel")
 
         return attrs
     
